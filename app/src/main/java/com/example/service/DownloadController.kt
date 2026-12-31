@@ -3,6 +3,7 @@ package com.example.service
 import android.content.Context
 import android.util.Log
 import com.example.data.engine.Formatters
+import com.example.data.engine.InstagramCookieManager
 import com.example.data.engine.MediaEngine
 import com.example.data.engine.MediaStoreSaver
 import com.example.data.i18n.AppStrings
@@ -265,12 +266,25 @@ class DownloadController(
                 // Handled by pause or cancel caller
                 stopServiceIfIdle()
             } catch (t: Throwable) {
-                val localized = mediaEngine.mapErrorToLocalized(t.message, strings)
+                val fullError = mediaEngine.formatFullYtDlpError(t.message.orEmpty())
+                Log.e("DownloadController", "Download failed (${config.info.platform}):\n$fullError", t)
+                val needsIgLogin = config.info.platform == SupportedPlatform.INSTAGRAM &&
+                    !InstagramCookieManager.hasValidSession(context) &&
+                    (fullError.contains("Traceback", ignoreCase = true) ||
+                        fullError.contains("cookies", ignoreCase = true) ||
+                        fullError.contains("login", ignoreCase = true) ||
+                        fullError.contains("empty media", ignoreCase = true))
+                val displayError = if (needsIgLogin) {
+                    strings.errInstagramNeedsLogin
+                } else {
+                    val localized = mediaEngine.mapErrorToLocalized(fullError, strings)
+                    if (fullError.isNotBlank()) "$localized\n$fullError" else localized
+                }
                 updateTask(taskId) {
-                    it.copy(status = DownloadStatus.FAILED, errorMessage = localized)
+                    it.copy(status = DownloadStatus.FAILED, errorMessage = displayError)
                 }
                 activeJobs.remove(taskId)
-                _events.tryEmit(localized)
+                _events.tryEmit(if (needsIgLogin) strings.errInstagramNeedsLogin else mediaEngine.mapErrorToLocalized(fullError, strings))
                 stopServiceIfIdle()
             }
         }

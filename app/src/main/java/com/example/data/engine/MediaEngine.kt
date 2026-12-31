@@ -379,8 +379,9 @@ class MediaEngine(private val context: Context) {
 
                     Log.i(TAG, "Snapchat hop $hop: $currentUrl -> HTTP $lastCode (Location=${nextLocation ?: "none"})")
 
-                    if (nextLocation != null) {
-                        currentUrl = nextLocation!!
+                    val next = nextLocation
+                    if (next != null) {
+                        currentUrl = next
                         hop++
                     } else {
                         break
@@ -492,7 +493,7 @@ class MediaEngine(private val context: Context) {
             val req = Request.Builder()
                 .url("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest")
                 .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "VideoDownload-Android/1.6")
+                .header("User-Agent", "VideoDownload-Android/1.7")
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return null
@@ -574,17 +575,20 @@ class MediaEngine(private val context: Context) {
             infoCache[url] = mediaInfo
             Result.success(mediaInfo)
         } catch (t: Throwable) {
-            val raw = t.message?.trim().orEmpty().ifBlank { t.javaClass.simpleName }
+            val fullRaw = formatFullYtDlpError(
+                t.message?.trim().orEmpty().ifBlank { t.javaClass.simpleName }
+            )
+            Log.e(TAG, "fetchMediaInfo failed for $platform ($url):\n$fullRaw", t)
 
-            // Instagram empty media / cookies prompt when not logged in
+            // If Instagram is not logged in, show Kurdish login message + button instead of traceback
             if (platform == SupportedPlatform.INSTAGRAM &&
                 InstagramCookieManager.getExistingCookieFile(context) == null &&
-                isInstagramCookiesError(raw)
+                (isInstagramCookiesError(fullRaw) || fullRaw.contains("Traceback", ignoreCase = true))
             ) {
                 return@withContext Result.failure(
                     LocalizedEngineException(
                         userMessage = strings.errInstagramNeedsLogin,
-                        rawDebugError = raw.take(400),
+                        rawDebugError = "",
                         needsInstagramLogin = true
                     )
                 )
@@ -605,13 +609,13 @@ class MediaEngine(private val context: Context) {
                     append("Original: ").append(originalUrl)
                     append("\nResolved: ").append(resInfo?.resolvedUrl ?: url)
                     append("\nHTTP: ").append(httpCodeText)
-                    append("\nyt-dlp: ").append(raw.take(220))
-                    append("\nFallback: ").append(fbErr.take(220))
+                    append("\nyt-dlp: ").append(fullRaw.take(500))
+                    append("\nFallback: ").append(fbErr.take(260))
                 }
                 Log.e(TAG, "Snapchat analysis failed:\n$diagnostic")
                 return@withContext Result.failure(
                     LocalizedEngineException(
-                        userMessage = mapErrorToLocalized(raw, strings),
+                        userMessage = mapErrorToLocalized(fullRaw, strings),
                         rawDebugError = diagnostic
                     )
                 )
@@ -619,11 +623,35 @@ class MediaEngine(private val context: Context) {
 
             Result.failure(
                 LocalizedEngineException(
-                    userMessage = mapErrorToLocalized(raw, strings),
-                    rawDebugError = raw.take(400)
+                    userMessage = mapErrorToLocalized(fullRaw, strings),
+                    rawDebugError = fullRaw
                 )
             )
         }
+    }
+
+    /**
+     * Extracts the full meaningful yt-dlp error message so Python Tracebacks never get cut off
+     * before the final ERROR: / Exception line.
+     */
+    fun formatFullYtDlpError(raw: String): String {
+        val cleaned = raw.trim()
+        if (cleaned.isEmpty()) return "Unknown yt-dlp error"
+        val lines = cleaned.lines().map { it.trimEnd() }.filter { it.isNotBlank() }
+        if (cleaned.length <= 1200) return lines.joinToString("\n")
+
+        val errorLines = lines.filter {
+            it.startsWith("ERROR:", ignoreCase = true) ||
+                it.startsWith("WARNING:", ignoreCase = true) ||
+                it.contains("ExtractorError", ignoreCase = true) ||
+                it.contains("DownloadError", ignoreCase = true) ||
+                it.contains("HTTP Error", ignoreCase = true) ||
+                it.contains("KeyError", ignoreCase = true) ||
+                it.contains("JSONDecodeError", ignoreCase = true)
+        }
+        val tailLines = lines.takeLast(8)
+        val combined = (errorLines + tailLines).distinct()
+        return combined.joinToString("\n").takeLast(1200)
     }
 
     private fun isInstagramCookiesError(raw: String): Boolean {
@@ -636,7 +664,12 @@ class MediaEngine(private val context: Context) {
             lower.contains("checkpoint") ||
             lower.contains("you need to log in") ||
             lower.contains("please log in") ||
-            lower.contains("requested content is not available")
+            lower.contains("requested content is not available") ||
+            lower.contains("http error 401") ||
+            lower.contains("http error 403") ||
+            lower.contains("http error 429") ||
+            lower.contains("not granting access") ||
+            lower.contains("redirected to login")
     }
 
     /**
