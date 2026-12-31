@@ -1,0 +1,154 @@
+name: Build Android Release APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-release-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle & cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x gradlew
+
+      - name: Ensure Android SDK licenses accepted
+        run: |
+          if command -v sdkmanager >/dev/null 2>&1; then
+            yes | sdkmanager --licenses >/dev/null || true
+          fi
+
+      - name: Build release APK (arm64-v8a)
+        env:
+          KEYSTORE_PATH: ${{ secrets.KEYSTORE_PATH }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          RELEASE_KS="${KEYSTORE_PATH:-${PWD}/my-upload-key.jks}"
+          APK_DIR="app/build/outputs/apk/release"
+          FINAL_APK="VideoDownload-v1.3.apk"
+
+          if [ -f "$RELEASE_KS" ] && [ -n "${STORE_PASSWORD:-}" ] && [ -n "${KEY_PASSWORD:-}" ]; then
+            echo "Release keystore found — building with existing release signing config."
+            ./gradlew assembleRelease
+
+            SIGNED_APK="$(find "$APK_DIR" -maxdepth 1 -name '*.apk' ! -name '*-unsigned.apk' | head -n 1)"
+            if [ -z "$SIGNED_APK" ]; then
+              echo "Error: Signed release APK not found in $APK_DIR" >&2
+              exit 1
+            fi
+            cp -f "$SIGNED_APK" "$FINAL_APK"
+          else
+            echo "No release keystore/credentials found — building release APK and signing with debug key."
+
+            # Use a temporary init script so app/build.gradle.kts is not modified
+            INIT_SCRIPT="$(mktemp /tmp/unsigned_release_XXXXXX.gradle.kts)"
+            trap 'rm -f "$INIT_SCRIPT"' EXIT
+            cat > "$INIT_SCRIPT" <<'EOF'
+          allprojects {
+              afterEvaluate {
+                  val androidExt = extensions.findByName("android") ?: return@afterEvaluate
+                  val buildTypes = try {
+                      androidExt.javaClass.getMethod("getBuildTypes").invoke(androidExt) as? org.gradle.api.NamedDomainObjectContainer<*>
+                  } catch (_: Throwable) {
+                      null
+                  } ?: return@afterEvaluate
+                  val release = buildTypes.findByName("release") ?: return@afterEvaluate
+                  val setSigningConfig = release.javaClass.methods.firstOrNull {
+                      it.name == "setSigningConfig" && it.parameterCount == 1
+                  }
+                  setSigningConfig?.invoke(release, null)
+              }
+          }
+          EOF
+
+            ./gradlew -I "$INIT_SCRIPT" assembleRelease --no-configuration-cache
+
+            UNSIGNED_APK="$(find "$APK_DIR" -maxdepth 1 -name '*-unsigned.apk' | head -n 1)"
+            if [ -z "$UNSIGNED_APK" ]; then
+              echo "Error: Unsigned release APK not found in $APK_DIR" >&2
+              exit 1
+            fi
+
+            # Reuse committed debug keystore if available, otherwise generate one
+            DEBUG_KS="${PWD}/debug.keystore"
+            if [ ! -f "$DEBUG_KS" ] && [ -f "${PWD}/debug.keystore.base64" ]; then
+              echo "Decoding debug.keystore from debug.keystore.base64"
+              base64 -d "${PWD}/debug.keystore.base64" > "$DEBUG_KS"
+            elif [ ! -f "$DEBUG_KS" ]; then
+              echo "Generating temporary debug keystore"
+              DEBUG_KS="/tmp/debug.keystore"
+              keytool -genkeypair -v \
+                -keystore "$DEBUG_KS" \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+
+            SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+            ZIPALIGN="$(find "$SDK_ROOT/build-tools" -maxdepth 2 -type f -name zipalign | sort -V | tail -n 1)"
+            APKSIGNER="$(find "$SDK_ROOT/build-tools" -maxdepth 2 -type f -name apksigner | sort -V | tail -n 1)"
+
+            if [ -z "$ZIPALIGN" ] || [ -z "$APKSIGNER" ]; then
+              echo "Error: zipalign or apksigner not found under $SDK_ROOT/build-tools" >&2
+              exit 1
+            fi
+
+            ALIGNED_APK="/tmp/aligned-release.apk"
+            "$ZIPALIGN" -p -f 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+            "$APKSIGNER" sign \
+              --ks "$DEBUG_KS" \
+              --ks-key-alias androiddebugkey \
+              --ks-pass pass:android \
+              --key-pass pass:android \
+              --out "$FINAL_APK" \
+              "$ALIGNED_APK"
+            rm -f "$ALIGNED_APK"
+
+            "$APKSIGNER" verify --verbose "$FINAL_APK"
+          fi
+
+          ls -lh "$FINAL_APK"
+          sha256sum "$FINAL_APK"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VideoDownload-APK
+          path: VideoDownload-v1.3.apk
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.3
+          name: VideoDownload v1.3
+          files: VideoDownload-v1.3.apk
+          generate_release_notes: true
+          fail_on_unmatched_files: true
