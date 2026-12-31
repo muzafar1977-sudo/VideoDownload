@@ -16,13 +16,13 @@ android {
     applicationId = "com.muzafar.videodownload"
     minSdk = 24
     targetSdk = 37
-    versionCode = 4
-    versionName = "1.3"
+    versionCode = 5
+    versionName = "1.4"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
     ndk {
-      abiFilters.addAll(setOf("x86", "x86_64", "armeabi-v7a", "arm64-v8a"))
+      abiFilters.add("arm64-v8a")
     }
   }
 
@@ -66,8 +66,8 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = true
-      isShrinkResources = true
+      isMinifyEnabled = false
+      isShrinkResources = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       val debugConfig = signingConfigs.findByName("debugConfig")
       val debugStoreExists = debugConfig?.storeFile?.exists() == true
@@ -92,7 +92,11 @@ android {
   packaging {
     jniLibs {
       useLegacyPackaging = true
+      keepDebugSymbols.add("**/*.so")
     }
+  }
+  androidResources {
+    noCompress += listOf("so", "zip", "py", "pyc", "pyo", "whl", "gz", "xz", "bz2")
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
   dependenciesInfo {

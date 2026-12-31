@@ -8,6 +8,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.VideoDownloadApp
 import com.example.data.engine.AppUpdateChecker
+import com.example.data.engine.EngineInitState
 import com.example.data.engine.EngineUpdateResult
 import com.example.data.engine.Formatters
 import com.example.data.engine.MediaStoreSaver
@@ -88,6 +89,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val settings: StateFlow<AppSettings> = settingsRepo.settingsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
+
+    val isEngineInitializing: StateFlow<Boolean> = mediaEngine.initState
+        .map { it is EngineInitState.Idle || it is EngineInitState.Initializing }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, !mediaEngine.isInitialized)
 
     val activeDownloads: StateFlow<List<ActiveDownload>> = downloadController.activeDownloads
 

@@ -1,6 +1,7 @@
 package com.example.data.engine
 
 import android.content.Context
+import android.util.Log
 import com.example.data.i18n.AppStrings
 import com.example.data.model.AudioFormat
 import com.example.data.model.AudioQuality
@@ -12,6 +13,10 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import com.yausername.youtubedl_android.mapper.VideoFormat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -33,12 +38,30 @@ sealed class EngineUpdateResult {
     data object Failed : EngineUpdateResult()
 }
 
+sealed class EngineInitState {
+    data object Idle : EngineInitState()
+    data object Initializing : EngineInitState()
+    data object Ready : EngineInitState()
+    data class Failed(val errorMessage: String) : EngineInitState()
+}
+
 class MediaEngine(private val context: Context) {
+
+    companion object {
+        private const val TAG = "MediaEngine"
+    }
 
     private val initMutex = Mutex()
 
+    private val _initState = MutableStateFlow<EngineInitState>(EngineInitState.Idle)
+    val initState: StateFlow<EngineInitState> = _initState.asStateFlow()
+
     @Volatile
     var isInitialized: Boolean = false
+        private set
+
+    @Volatile
+    var lastInitError: String? = null
         private set
 
     private val infoCache = ConcurrentHashMap<String, MediaInfo>()
@@ -60,19 +83,54 @@ class MediaEngine(private val context: Context) {
         if (isInitialized) return@withContext true
         initMutex.withLock {
             if (isInitialized) return@withLock true
-            try {
-                YoutubeDL.getInstance().init(context)
+            _initState.value = EngineInitState.Initializing
+            var lastError: Throwable? = null
+            // Attempt initialization once, and retry once automatically on failure
+            for (attempt in 1..2) {
                 try {
-                    FFmpeg.getInstance().init(context)
-                } catch (_: Throwable) {
-                    // FFmpeg optional fallback if unavailable on an ABI
+                    Log.i(TAG, "Initializing YoutubeDL (attempt $attempt/2) on ${Thread.currentThread().name}")
+                    YoutubeDL.getInstance().init(context.applicationContext)
+                    try {
+                        FFmpeg.getInstance().init(context.applicationContext)
+                    } catch (ffErr: Throwable) {
+                        Log.e(TAG, "FFmpeg init failed (non-fatal): ${formatThrowableChain(ffErr)}", ffErr)
+                    }
+                    isInitialized = true
+                    lastInitError = null
+                    _initState.value = EngineInitState.Ready
+                    Log.i(TAG, "YoutubeDL initialized successfully on attempt $attempt")
+                    return@withLock true
+                } catch (t: Throwable) {
+                    lastError = t
+                    val detail = formatThrowableChain(t)
+                    Log.e(TAG, "yt-dlp init failed (attempt $attempt/2): $detail", t)
+                    if (attempt == 1) {
+                        delay(500L)
+                    }
                 }
-                isInitialized = true
-                true
-            } catch (_: Throwable) {
-                false
             }
+            val fullError = lastError?.let { formatThrowableChain(it) } ?: "Unknown yt-dlp init error"
+            lastInitError = fullError
+            _initState.value = EngineInitState.Failed(fullError)
+            false
         }
+    }
+
+    private fun formatThrowableChain(throwable: Throwable): String {
+        val parts = mutableListOf<String>()
+        var current: Throwable? = throwable
+        var depth = 0
+        while (current != null && depth < 5) {
+            val msg = current.message?.trim().orEmpty()
+            parts.add(
+                if (msg.isNotEmpty()) "${current.javaClass.name}: $msg"
+                else current.javaClass.name
+            )
+            val next = current.cause
+            current = if (next === current) null else next
+            depth++
+        }
+        return parts.joinToString(" | Caused by: ")
     }
 
     fun getCurrentEngineVersion(): String {
@@ -200,7 +258,7 @@ class MediaEngine(private val context: Context) {
             val req = Request.Builder()
                 .url("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest")
                 .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "VideoDownload-Android/1.3")
+                .header("User-Agent", "VideoDownload-Android/1.4")
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return null
@@ -220,8 +278,13 @@ class MediaEngine(private val context: Context) {
         infoCache[url]?.let { return@withContext Result.success(it) }
         try {
             if (!ensureInitialized()) {
+                val initDetail = lastInitError ?: "Unknown initialization error"
+                Log.e(TAG, "fetchMediaInfo aborted; yt-dlp init failed: $initDetail")
                 return@withContext Result.failure(
-                    LocalizedEngineException(strings.errEngineBusy, "yt-dlp init failed")
+                    LocalizedEngineException(
+                        userMessage = strings.errEngineBusy,
+                        rawDebugError = "yt-dlp init failed: $initDetail"
+                    )
                 )
             }
 

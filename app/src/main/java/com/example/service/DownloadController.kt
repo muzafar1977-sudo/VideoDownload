@@ -1,6 +1,7 @@
 package com.example.service
 
 import android.content.Context
+import android.util.Log
 import com.example.data.engine.Formatters
 import com.example.data.engine.MediaEngine
 import com.example.data.engine.MediaStoreSaver
@@ -95,10 +96,13 @@ class DownloadController(
         val job = scope.launch {
             try {
                 if (!mediaEngine.ensureInitialized()) {
+                    val detail = mediaEngine.lastInitError ?: "unknown error"
+                    Log.e("DownloadController", "yt-dlp init failed before download: $detail")
+                    val fullMsg = "${strings.errEngineBusy}\nyt-dlp init failed: $detail"
                     updateTask(taskId) {
-                        it.copy(status = DownloadStatus.FAILED, errorMessage = strings.errEngineBusy)
+                        it.copy(status = DownloadStatus.FAILED, errorMessage = fullMsg)
                     }
-                    _events.tryEmit(strings.errEngineBusy)
+                    _events.tryEmit(fullMsg)
                     return@launch
                 }
 

@@ -93,6 +93,7 @@ fun HomeScreen(
     onSeeAllPlatformsClick: () -> Unit,
     onDismissPlatformsDialog: () -> Unit,
     onNotificationClick: () -> Unit,
+    isEngineInitializing: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -450,20 +451,23 @@ fun HomeScreen(
 
             // Big Gradient Download Button (50dp height)
             GradientPrimaryButton(
-                text = if (state.isFetchingInfo) {
-                    state.fetchingStepText.ifBlank { strings.fetchingVideoInfoStep }
-                } else strings.downloadButton,
+                text = when {
+                    state.isFetchingInfo -> state.fetchingStepText.ifBlank { strings.fetchingVideoInfoStep }
+                    isEngineInitializing -> strings.errEngineBusy
+                    else -> strings.downloadButton
+                },
                 icon = Icons.Rounded.ArrowDownward,
-                isLoading = state.isFetchingInfo,
+                isLoading = state.isFetchingInfo || isEngineInitializing,
+                enabled = !isEngineInitializing,
                 onClick = onDownloadClick,
                 height = 50.dp,
                 testTag = "home_download_button"
             )
 
-            // Loading step text underneath button while analyzing
-            AnimatedVisibility(visible = state.isFetchingInfo && state.fetchingStepText.isNotBlank()) {
+            // Loading step text underneath button while analyzing or initializing engine
+            AnimatedVisibility(visible = (state.isFetchingInfo && state.fetchingStepText.isNotBlank()) || isEngineInitializing) {
                 Text(
-                    text = state.fetchingStepText,
+                    text = if (state.isFetchingInfo) state.fetchingStepText else strings.errEngineBusy,
                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                     color = BrightSkyBlue,
                     textAlign = TextAlign.Center,
@@ -501,12 +505,12 @@ fun HomeScreen(
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 text = state.analysisDebugError,
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 14.sp),
                                 color = colors.textMuted,
                                 textAlign = TextAlign.Center,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.testTag("home_error_debug_text")
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("home_error_debug_text")
                             )
                         }
                         Spacer(Modifier.height(8.dp))

@@ -72,6 +72,7 @@ fun VideoDownloadAppUi(
     val appUpdateInfo by viewModel.appUpdateInfo.collectAsStateWithLifecycle()
     val playingRecord by viewModel.playingRecord.collectAsStateWithLifecycle()
     val previewStreamInfo by viewModel.previewStreamInfo.collectAsStateWithLifecycle()
+    val isEngineInitializing by viewModel.isEngineInitializing.collectAsStateWithLifecycle()
 
     val strings = remember(settings.language) { stringsForLanguage(settings.language) }
     val layoutDir = if (settings.language.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
@@ -172,7 +173,8 @@ fun VideoDownloadAppUi(
                                             },
                                             onSeeAllPlatformsClick = { viewModel.setPlatformsDialogVisible(true) },
                                             onDismissPlatformsDialog = { viewModel.setPlatformsDialogVisible(false) },
-                                            onNotificationClick = { viewModel.navigateTo(AppDestination.DOWNLOADS) }
+                                            onNotificationClick = { viewModel.navigateTo(AppDestination.DOWNLOADS) },
+                                            isEngineInitializing = isEngineInitializing
                                         )
 
                                         AppDestination.PREVIEW -> PreviewScreen(
