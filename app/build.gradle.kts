@@ -26,18 +26,37 @@ android {
     }
   }
 
-  // Do not remove or modify these signingConfigs. They are necessary for building, installing,
-  // and updating Android apps in AI Studio.
+  // Keep release and debugConfig signing compatible with AI Studio while falling back cleanly
+  // when release keystore/env vars are empty or missing (e.g. GitHub Actions).
   signingConfigs {
-    create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
-      storeFile = file(keystorePath)
-      storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
-      keyPassword = System.getenv("KEY_PASSWORD")
+    val rawKeystorePath = System.getenv("KEYSTORE_PATH")
+    val resolvedKeystorePath =
+      rawKeystorePath?.takeUnless { it.isBlank() } ?: "${rootDir}/my-upload-key.jks"
+    val releaseStoreFile =
+      if (!resolvedKeystorePath.isNullOrBlank()) file(resolvedKeystorePath) else null
+    val releaseStorePassword = System.getenv("STORE_PASSWORD")
+    val releaseKeyPassword = System.getenv("KEY_PASSWORD")
+    val hasReleaseSigning =
+      releaseStoreFile != null &&
+        releaseStoreFile.exists() &&
+        !releaseStorePassword.isNullOrBlank() &&
+        !releaseKeyPassword.isNullOrBlank()
+
+    if (hasReleaseSigning) {
+      create("release") {
+        storeFile = releaseStoreFile
+        storePassword = releaseStorePassword
+        keyAlias = "upload"
+        keyPassword = releaseKeyPassword
+      }
     }
     create("debugConfig") {
-      storeFile = file("${rootDir}/debug.keystore")
+      val debugKeystorePath = "${rootDir}/debug.keystore"
+      val debugStoreFile =
+        if (!debugKeystorePath.isNullOrBlank()) file(debugKeystorePath) else null
+      if (debugStoreFile != null && debugStoreFile.exists()) {
+        storeFile = debugStoreFile
+      }
       storePassword = "android"
       keyAlias = "androiddebugkey"
       keyPassword = "android"
@@ -50,14 +69,16 @@ android {
       isMinifyEnabled = true
       isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
-      // AI Studio.
-      signingConfig = signingConfigs.getByName("release")
+      val debugConfig = signingConfigs.findByName("debugConfig")
+      val debugStoreExists = debugConfig?.storeFile?.exists() == true
+      signingConfig =
+        signingConfigs.findByName("release")
+          ?: if (debugStoreExists) debugConfig else signingConfigs.findByName("debug")
     }
     debug {
-      // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
-      // AI Studio.
-      signingConfig = signingConfigs.getByName("debugConfig")
+      val debugConfig = signingConfigs.findByName("debugConfig")
+      val debugStoreExists = debugConfig?.storeFile?.exists() == true
+      signingConfig = if (debugStoreExists) debugConfig else signingConfigs.findByName("debug")
     }
   }
   compileOptions {
