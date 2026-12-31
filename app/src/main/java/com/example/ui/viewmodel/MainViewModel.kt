@@ -419,7 +419,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _homeState.update {
                         it.copy(fetchingStepText = "$currentStepBase (${it.elapsedSeconds} ${s.secondsLabel})")
                     }
-                    val result = mediaEngine.fetchMediaInfo(finalUrl, platform, s)
+                    val result = mediaEngine.fetchMediaInfo(
+                        url = finalUrl,
+                        platform = platform,
+                        strings = s,
+                        originalUrl = normalizedUrl
+                    )
                     result.getOrNull()?.let { fetched ->
                         mediaEngine.cacheMediaInfo(normalizedUrl, fetched)
                         mediaEngine.cacheMediaInfo(finalUrl, fetched)

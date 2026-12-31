@@ -1,9 +1,19 @@
 package com.example.ui.components
 
 import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
+import android.net.http.SslError
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
@@ -26,6 +36,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -45,6 +56,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -52,6 +64,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.engine.InstagramCookieManager
+import com.example.data.engine.MediaEngine
 import com.example.data.i18n.LocalAppStrings
 import com.example.data.model.SupportedPlatform
 import com.example.ui.theme.BrightSkyBlue
@@ -67,12 +80,17 @@ private fun isAllowedInstagramHost(host: String?): Boolean {
         lower.endsWith(".cdninstagram.com") ||
         lower == "facebook.com" ||
         lower.endsWith(".facebook.com") ||
-        lower.endsWith(".fbcdn.net")
+        lower.endsWith(".fbcdn.net") ||
+        lower == "meta.com" ||
+        lower.endsWith(".meta.com")
 }
 
 /**
- * Opens the official Instagram WebView login page so users sign in directly with Instagram.
- * Captures session cookies from CookieManager into app private storage in Netscape format.
+ * Official Instagram WebView login dialog.
+ * - Uses full mobile Chrome User-Agent (not default WebView UA).
+ * - Shows live loading progress bar until onPageFinished.
+ * - Displays real error + retry button instead of a blank/black screen.
+ * - Auto-detects login via sessionid cookie, saves Netscape cookies.txt, and closes cleanly.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -85,18 +103,37 @@ fun InstagramLoginDialog(
     val colors = LocalAppColors.current
 
     var pageProgress by remember { mutableIntStateOf(0) }
+    var isPageLoading by remember { mutableStateOf(true) }
+    var loadError by remember { mutableStateOf<String?>(null) }
     var handledSuccess by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
-    fun tryCaptureCookies(forceNotifyIfMissing: Boolean = false) {
+    fun tryCaptureCookies() {
         if (handledSuccess) return
         val saved = InstagramCookieManager.saveCookiesFromWebView(context)
         if (saved) {
             handledSuccess = true
             onLoginSuccess()
-        } else if (forceNotifyIfMissing) {
-            // Keep dialog open until official login finishes
         }
+    }
+
+    fun checkSessionCookieAndFinish() {
+        if (handledSuccess) return
+        val cm = CookieManager.getInstance()
+        val rawWww = cm.getCookie("https://www.instagram.com/")
+        val rawRoot = cm.getCookie("https://instagram.com/")
+        if (InstagramCookieManager.hasSessionIdInHeader(rawWww) ||
+            InstagramCookieManager.hasSessionIdInHeader(rawRoot)
+        ) {
+            tryCaptureCookies()
+        }
+    }
+
+    fun retryLoad() {
+        loadError = null
+        isPageLoading = true
+        pageProgress = 10
+        webViewRef?.loadUrl(INSTAGRAM_LOGIN_URL)
     }
 
     Dialog(
@@ -163,7 +200,7 @@ fun InstagramLoginDialog(
                         .clip(RoundedCornerShape(12.dp))
                         .background(colors.primaryGradient)
                         .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
-                        .clickable { tryCaptureCookies(forceNotifyIfMissing = true) }
+                        .clickable { tryCaptureCookies() }
                         .padding(horizontal = 12.dp)
                         .testTag("ig_login_done_button"),
                     contentAlignment = Alignment.Center
@@ -185,69 +222,223 @@ fun InstagramLoginDialog(
                 }
             }
 
-            if (pageProgress in 1..99) {
+            // Loading progress bar visible until onPageFinished
+            if (isPageLoading) {
                 LinearProgressIndicator(
-                    progress = { pageProgress / 100f },
+                    progress = { (pageProgress.coerceIn(5, 100)) / 100f },
                     color = BrightSkyBlue,
                     trackColor = colors.cardBg,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(3.dp)
+                        .testTag("ig_login_progress_bar")
                 )
             }
 
-            AndroidView(
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        val cm = CookieManager.getInstance()
-                        cm.setAcceptCookie(true)
-                        cm.setAcceptThirdPartyCookies(this, true)
-
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.databaseEnabled = true
-                        settings.useWideViewPort = true
-                        settings.loadWithOverviewMode = true
-                        settings.setSupportZoom(true)
-                        settings.builtInZoomControls = true
-                        settings.displayZoomControls = false
-                        settings.userAgentString =
-                            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
-
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                pageProgress = newProgress
-                            }
-                        }
-
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView?,
-                                request: WebResourceRequest?
-                            ): Boolean {
-                                val uri = request?.url ?: return true
-                                if (uri.scheme != "https") return true
-                                return !isAllowedInstagramHost(uri.host)
-                            }
-
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                super.onPageFinished(view, url)
-                                val raw = cm.getCookie("https://www.instagram.com/")
-                                if (InstagramCookieManager.hasSessionIdInHeader(raw)) {
-                                    tryCaptureCookies()
-                                }
-                            }
-                        }
-
-                        loadUrl(INSTAGRAM_LOGIN_URL)
-                        webViewRef = this
-                    }
-                },
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .testTag("ig_login_webview")
-            )
+                    .background(Color.White)
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            setBackgroundColor(AndroidColor.WHITE)
+                            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+
+                            val cm = CookieManager.getInstance()
+                            cm.setAcceptCookie(true)
+                            cm.setAcceptThirdPartyCookies(this, true)
+
+                            @Suppress("DEPRECATION")
+                            settings.apply {
+                                javaScriptEnabled = true
+                                domStorageEnabled = true
+                                databaseEnabled = true
+                                loadsImagesAutomatically = true
+                                blockNetworkImage = false
+                                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                                useWideViewPort = true
+                                loadWithOverviewMode = true
+                                javaScriptCanOpenWindowsAutomatically = true
+                                setSupportMultipleWindows(false)
+                                cacheMode = WebSettings.LOAD_DEFAULT
+                                setSupportZoom(true)
+                                builtInZoomControls = true
+                                displayZoomControls = false
+                                allowFileAccess = false
+                                allowContentAccess = false
+                                userAgentString = MediaEngine.MOBILE_BROWSER_USER_AGENT
+                            }
+
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                    pageProgress = newProgress
+                                    if (newProgress >= 100) {
+                                        isPageLoading = false
+                                        checkSessionCookieAndFinish()
+                                    }
+                                }
+                            }
+
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): Boolean {
+                                    val uri = request?.url ?: return true
+                                    if (uri.scheme != "https") return true
+                                    return !isAllowedInstagramHost(uri.host)
+                                }
+
+                                override fun onPageStarted(
+                                    view: WebView?,
+                                    url: String?,
+                                    favicon: Bitmap?
+                                ) {
+                                    super.onPageStarted(view, url, favicon)
+                                    isPageLoading = true
+                                    loadError = null
+                                }
+
+                                override fun onPageCommitVisible(view: WebView?, url: String?) {
+                                    super.onPageCommitVisible(view, url)
+                                    checkSessionCookieAndFinish()
+                                }
+
+                                override fun doUpdateVisitedHistory(
+                                    view: WebView?,
+                                    url: String?,
+                                    isReload: Boolean
+                                ) {
+                                    super.doUpdateVisitedHistory(view, url, isReload)
+                                    checkSessionCookieAndFinish()
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    isPageLoading = false
+                                    pageProgress = 100
+                                    checkSessionCookieAndFinish()
+                                }
+
+                                override fun onReceivedError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    error: WebResourceError?
+                                ) {
+                                    super.onReceivedError(view, request, error)
+                                    if (request?.isForMainFrame == true) {
+                                        isPageLoading = false
+                                        loadError = "${error?.errorCode ?: -1}: ${error?.description ?: "Failed to load Instagram login page"}\nURL: ${request.url}"
+                                    }
+                                }
+
+                                override fun onReceivedHttpError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    errorResponse: WebResourceResponse?
+                                ) {
+                                    super.onReceivedHttpError(view, request, errorResponse)
+                                    if (request?.isForMainFrame == true) {
+                                        val code = errorResponse?.statusCode ?: 0
+                                        if (code >= 400) {
+                                            isPageLoading = false
+                                            loadError = "HTTP $code: ${errorResponse?.reasonPhrase ?: "Error"}\nURL: ${request.url}"
+                                        }
+                                    }
+                                }
+
+                                override fun onReceivedSslError(
+                                    view: WebView?,
+                                    handler: SslErrorHandler?,
+                                    error: SslError?
+                                ) {
+                                    handler?.cancel()
+                                    isPageLoading = false
+                                    loadError = "SSL error (${error?.primaryError ?: -1}): ${error?.url.orEmpty()}"
+                                }
+
+                                override fun onRenderProcessGone(
+                                    view: WebView?,
+                                    detail: RenderProcessGoneDetail?
+                                ): Boolean {
+                                    isPageLoading = false
+                                    loadError = "WebView renderer stopped (didCrash=${detail?.didCrash()})"
+                                    return true
+                                }
+                            }
+
+                            loadUrl(INSTAGRAM_LOGIN_URL)
+                            webViewRef = this
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("ig_login_webview")
+                )
+
+                // Visible error state + retry button (never black/blank screen)
+                val currentError = loadError
+                if (currentError != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(colors.bgDeep)
+                            .padding(20.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text(
+                                text = strings.errDownloadFailed,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = colors.dangerColor,
+                                textAlign = TextAlign.Center
+                            )
+                            Text(
+                                text = currentError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textMuted,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.testTag("ig_login_error_text")
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(colors.primaryGradient)
+                                    .clickable { retryLoad() }
+                                    .padding(horizontal = 24.dp)
+                                    .testTag("ig_login_retry_button"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = strings.retryButton,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         DisposableEffect(Unit) {

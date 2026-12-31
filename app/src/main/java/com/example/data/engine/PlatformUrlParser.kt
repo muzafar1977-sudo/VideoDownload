@@ -90,6 +90,11 @@ object PlatformUrlParser {
             url = "https://$url"
         }
 
+        // Never truncate or strip query parameters from Snapchat URLs
+        if (url.contains("snapchat.com", ignoreCase = true)) {
+            return url
+        }
+
         // Remove fragment only if empty
         val hashIndex = url.indexOf('#')
         val withoutFragment = if (hashIndex >= 0) url.substring(0, hashIndex) else url
@@ -171,6 +176,6 @@ object PlatformUrlParser {
         val lower = url.lowercase()
         return lower.contains("snapchat.com/t/") ||
             lower.contains("t.snapchat.com/") ||
-            (lower.contains("snapchat.com") && !lower.contains("/spotlight/") && !lower.contains("/p/"))
+            (lower.contains("snapchat.com") && !lower.contains("/spotlight/") && !lower.contains("/@") && !lower.contains("/p/"))
     }
 }

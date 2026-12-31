@@ -56,7 +56,7 @@ jobs:
             exit 1
           fi
 
-          FINAL_APK="VideoDownload-v1.5.apk"
+          FINAL_APK="VideoDownload-v1.6.apk"
           cp -f "$SIGNED_APK" "$FINAL_APK"
           ls -lh "$FINAL_APK"
           sha256sum "$FINAL_APK"
@@ -69,14 +69,14 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: VideoDownload-APK
-          path: VideoDownload-v1.5.apk
+          path: VideoDownload-v1.6.apk
           if-no-files-found: error
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.5
-          name: VideoDownload v1.5
-          files: VideoDownload-v1.5.apk
+          tag_name: v1.6
+          name: VideoDownload v1.6
+          files: VideoDownload-v1.6.apk
           generate_release_notes: true
           fail_on_unmatched_files: true
