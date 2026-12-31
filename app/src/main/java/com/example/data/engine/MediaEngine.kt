@@ -138,9 +138,40 @@ class MediaEngine(private val context: Context) {
 
     fun getCurrentEngineVersion(): String {
         return try {
-            YoutubeDL.getInstance().version(context) ?: "yt-dlp 0.18.1"
-        } catch (_: Throwable) {
-            "yt-dlp 0.18.1"
+            YoutubeDL.getInstance().version(context.applicationContext)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: "unknown"
+        } catch (t: Throwable) {
+            Log.w(TAG, "Unable to read yt-dlp version: ${t.message}")
+            "unknown"
+        }
+    }
+
+    suspend fun reinitializeAfterUpdate(): Boolean = withContext(Dispatchers.IO) {
+        initMutex.withLock {
+            isInitialized = false
+            lastInitError = null
+            _initState.value = EngineInitState.Initializing
+            try {
+                YoutubeDL.getInstance().init(context.applicationContext)
+                try {
+                    FFmpeg.getInstance().init(context.applicationContext)
+                } catch (ffErr: Throwable) {
+                    Log.e(TAG, "FFmpeg re-init failed (non-fatal): ${formatThrowableChain(ffErr)}", ffErr)
+                }
+                infoCache.clear()
+                isInitialized = true
+                _initState.value = EngineInitState.Ready
+                Log.i(TAG, "YoutubeDL re-initialized after update; version=${getCurrentEngineVersion()}")
+                true
+            } catch (t: Throwable) {
+                val fullError = formatThrowableChain(t)
+                lastInitError = fullError
+                _initState.value = EngineInitState.Failed(fullError)
+                Log.e(TAG, "YoutubeDL re-init after update failed: $fullError", t)
+                false
+            }
         }
     }
 
@@ -272,35 +303,51 @@ class MediaEngine(private val context: Context) {
     /**
      * Checks official yt-dlp GitHub Releases API and updates yt-dlp silently
      * via youtubedl-android UpdateChannel.STABLE (no new APK required).
+     * Waits for any active download to finish before replacing and re-initializing the engine.
      * Never crashes; preserves existing engine on any failure.
      */
-    suspend fun checkAndUpdateEngine(): EngineUpdateResult = withContext(Dispatchers.IO) {
+    suspend fun checkAndUpdateEngine(
+        waitIfDownloading: suspend () -> Unit = {}
+    ): EngineUpdateResult = withContext(Dispatchers.IO) {
         try {
             val initialized = ensureInitialized()
             if (!initialized) return@withContext EngineUpdateResult.Failed
 
             val currentVersion = getCurrentEngineVersion()
             val latestTag = fetchLatestYtDlpReleaseTag()
+            Log.i(TAG, "yt-dlp update check: current=$currentVersion, latest=$latestTag")
 
-            if (latestTag != null && currentVersion.contains(latestTag, ignoreCase = true)) {
+            if (latestTag != null && currentVersion != "unknown" &&
+                currentVersion.contains(latestTag, ignoreCase = true)
+            ) {
                 return@withContext EngineUpdateResult.AlreadyUpToDate(currentVersion)
             }
 
+            // Do not interrupt active downloads — finish them with the old engine first
+            waitIfDownloading()
+
             val status = YoutubeDL.getInstance().updateYoutubeDL(
-                context,
+                context.applicationContext,
                 YoutubeDL.UpdateChannel.STABLE
             )
             when (status) {
                 YoutubeDL.UpdateStatus.DONE -> {
-                    val updatedVersion = getCurrentEngineVersion()
+                    reinitializeAfterUpdate()
+                    val updatedVersion = getCurrentEngineVersion().takeIf { it != "unknown" }
+                        ?: latestTag
+                        ?: currentVersion
+                    Log.i(TAG, "yt-dlp updated successfully to $updatedVersion")
                     EngineUpdateResult.Updated(updatedVersion)
                 }
                 YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> {
-                    EngineUpdateResult.AlreadyUpToDate(currentVersion)
+                    val actualVersion = getCurrentEngineVersion().takeIf { it != "unknown" }
+                        ?: currentVersion
+                    EngineUpdateResult.AlreadyUpToDate(actualVersion)
                 }
                 null -> EngineUpdateResult.Failed
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            Log.w(TAG, "yt-dlp background update failed (keeping old engine): ${t.message}", t)
             EngineUpdateResult.Failed
         }
     }

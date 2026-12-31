@@ -1,16 +1,22 @@
 package com.example
 
 import android.app.Application
+import android.util.Log
+import android.widget.Toast
 import com.example.data.engine.EngineUpdateResult
 import com.example.data.engine.MediaEngine
+import com.example.data.i18n.stringsForLanguage
 import com.example.data.local.AppDatabase
 import com.example.data.local.SettingsRepository
+import com.example.data.model.DownloadStatus
 import com.example.service.DownloadController
 import com.example.service.DownloadForegroundService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class VideoDownloadApp : Application() {
 
@@ -37,25 +43,47 @@ class VideoDownloadApp : Application() {
             downloadDao = database.downloadDao()
         )
 
-        // Initialize yt-dlp silently and perform daily auto-update check in background
+        // Initialize yt-dlp on background thread and check official GitHub releases on every start.
+        // Works on Wi-Fi and mobile data; never blocks active downloads; stays silent on failure.
         appScope.launch {
             try {
-                mediaEngine.ensureInitialized()
-                val settings = settingsRepository.currentSettings()
-                val oneDayMillis = 24L * 60L * 60L * 1000L
+                val ready = mediaEngine.ensureInitialized()
                 val now = System.currentTimeMillis()
-                if (now - settings.lastEngineUpdateCheckMillis >= oneDayMillis) {
-                    when (val result = mediaEngine.checkAndUpdateEngine()) {
-                        is EngineUpdateResult.Updated ->
-                            settingsRepository.setEngineVersion(result.newVersion, now)
-                        is EngineUpdateResult.AlreadyUpToDate ->
-                            settingsRepository.setEngineVersion(result.currentVersion, now)
-                        EngineUpdateResult.Failed ->
-                            settingsRepository.markEngineChecked(now)
+                if (ready) {
+                    val realVersion = mediaEngine.getCurrentEngineVersion()
+                    if (realVersion != "unknown") {
+                        settingsRepository.setEngineVersion(realVersion, now)
                     }
                 }
-            } catch (_: Throwable) {
-                // Keep existing engine, never crash on start
+
+                val result = mediaEngine.checkAndUpdateEngine(
+                    waitIfDownloading = {
+                        downloadController.activeDownloads.first { list ->
+                            list.none { it.status == DownloadStatus.DOWNLOADING }
+                        }
+                    }
+                )
+                val updatedTime = System.currentTimeMillis()
+                when (result) {
+                    is EngineUpdateResult.Updated -> {
+                        settingsRepository.setEngineVersion(result.newVersion, updatedTime)
+                        val lang = settingsRepository.currentSettings().language
+                        val msg = "${stringsForLanguage(lang).engineUpdatedMsg} (${result.newVersion})"
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(this@VideoDownloadApp, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    is EngineUpdateResult.AlreadyUpToDate -> {
+                        if (result.currentVersion != "unknown") {
+                            settingsRepository.setEngineVersion(result.currentVersion, updatedTime)
+                        }
+                    }
+                    EngineUpdateResult.Failed -> {
+                        settingsRepository.markEngineChecked(updatedTime)
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.w("VideoDownloadApp", "Silent background engine init/update error: ${t.message}", t)
             }
         }
     }

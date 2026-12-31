@@ -26,6 +26,7 @@ import com.example.data.model.AudioFormat
 import com.example.data.model.AudioQuality
 import com.example.data.model.DeviceStorageStats
 import com.example.data.model.DownloadRecord
+import com.example.data.model.DownloadStatus
 import com.example.data.model.DownloadTab
 import com.example.data.model.MediaInfo
 import com.example.data.model.NetworkPreference
@@ -44,6 +45,7 @@ import com.example.data.engine.LocalizedEngineException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -185,6 +187,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _currentDestination.value = destination
         if (destination == AppDestination.DOWNLOADS) {
             refreshStorageStats()
+        } else if (destination == AppDestination.SETTINGS) {
+            refreshRealEngineVersion()
+        }
+    }
+
+    private fun refreshRealEngineVersion() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val realVersion = mediaEngine.getCurrentEngineVersion()
+            if (realVersion != "unknown") {
+                settingsRepo.setEngineVersion(realVersion, System.currentTimeMillis())
+            }
         }
     }
 
@@ -728,13 +741,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _snackbarMessage.tryEmit(s.engineCheckingMsg)
         viewModelScope.launch {
             val now = System.currentTimeMillis()
-            when (val result = mediaEngine.checkAndUpdateEngine()) {
+            val result = mediaEngine.checkAndUpdateEngine(
+                waitIfDownloading = {
+                    activeDownloads.first { list ->
+                        list.none { it.status == DownloadStatus.DOWNLOADING }
+                    }
+                }
+            )
+            when (result) {
                 is EngineUpdateResult.Updated -> {
                     settingsRepo.setEngineVersion(result.newVersion, now)
-                    _snackbarMessage.tryEmit(s.engineUpdatedMsg)
+                    _snackbarMessage.tryEmit("${s.engineUpdatedMsg} (${result.newVersion})")
                 }
                 is EngineUpdateResult.AlreadyUpToDate -> {
-                    settingsRepo.setEngineVersion(result.currentVersion, now)
+                    if (result.currentVersion != "unknown") {
+                        settingsRepo.setEngineVersion(result.currentVersion, now)
+                    }
                     _snackbarMessage.tryEmit(s.engineUpToDateMsg)
                 }
                 EngineUpdateResult.Failed -> {
