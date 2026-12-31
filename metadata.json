@@ -1,0 +1,6 @@
+{
+  "name": "ڤیدیۆ داونلۆد",
+  "description": "داگرتنی ڤیدیۆ و دەنگ لە فەیسبووک، یوتیوب، ئینستاگرام، تیک تۆک و سناب چات بە کوالێتی بەرز.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

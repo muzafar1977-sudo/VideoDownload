@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">ڤیدیۆ داونلۆد</string>
+    <string name="notification_channel_downloads">داگرتنەکان</string>
+    <string name="notification_channel_downloads_desc">ئاگادارکردنەوەی پێشکەوتن و تەواوبوونی داگرتنەکان</string>
+    <string name="notification_channel_complete">داگرتنی تەواوبوو</string>
+    <string name="notification_channel_complete_desc">ئاگادارکردنەوە کاتێک ڤیدیۆ یان دەنگ تەواو دەبێت</string>
+</resources>
