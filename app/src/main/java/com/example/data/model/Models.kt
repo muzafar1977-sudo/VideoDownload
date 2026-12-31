@@ -100,7 +100,8 @@ data class MediaInfo(
     val thumbnailUrl: String?,
     val qualities: List<VideoQualityOption>,
     val isAudioAvailable: Boolean = true,
-    val estimatedAudioBytesBase: Long = 0L
+    val estimatedAudioBytesBase: Long = 0L,
+    val directMediaUrl: String? = null
 )
 
 @Immutable

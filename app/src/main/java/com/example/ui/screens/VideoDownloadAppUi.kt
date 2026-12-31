@@ -46,6 +46,7 @@ import com.example.data.model.AppDestination
 import com.example.ui.components.AtmosphericBackground
 import com.example.ui.components.GlossyBottomNavBar
 import com.example.ui.components.InAppMediaPlayerDialog
+import com.example.ui.components.InstagramLoginDialog
 import com.example.ui.theme.BrightSkyBlue
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.LocalAppColors
@@ -73,6 +74,8 @@ fun VideoDownloadAppUi(
     val playingRecord by viewModel.playingRecord.collectAsStateWithLifecycle()
     val previewStreamInfo by viewModel.previewStreamInfo.collectAsStateWithLifecycle()
     val isEngineInitializing by viewModel.isEngineInitializing.collectAsStateWithLifecycle()
+    val isInstagramLoggedIn by viewModel.isInstagramLoggedIn.collectAsStateWithLifecycle()
+    val showInstagramLoginDialog by viewModel.showInstagramLoginDialog.collectAsStateWithLifecycle()
 
     val strings = remember(settings.language) { stringsForLanguage(settings.language) }
     val layoutDir = if (settings.language.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
@@ -174,7 +177,8 @@ fun VideoDownloadAppUi(
                                             onSeeAllPlatformsClick = { viewModel.setPlatformsDialogVisible(true) },
                                             onDismissPlatformsDialog = { viewModel.setPlatformsDialogVisible(false) },
                                             onNotificationClick = { viewModel.navigateTo(AppDestination.DOWNLOADS) },
-                                            isEngineInitializing = isEngineInitializing
+                                            isEngineInitializing = isEngineInitializing,
+                                            onInstagramLoginClick = viewModel::openInstagramLoginDialog
                                         )
 
                                         AppDestination.PREVIEW -> PreviewScreen(
@@ -245,7 +249,10 @@ fun VideoDownloadAppUi(
                                             onDarkModeChanged = viewModel::setDarkMode,
                                             onLanguageChanged = viewModel::setLanguage,
                                             onCheckEngineUpdate = viewModel::checkEngineUpdateManually,
-                                            onCheckAppUpdate = viewModel::checkAppUpdateManually
+                                            onCheckAppUpdate = viewModel::checkAppUpdateManually,
+                                            isInstagramLoggedIn = isInstagramLoggedIn,
+                                            onInstagramLoginClick = viewModel::openInstagramLoginDialog,
+                                            onInstagramLogoutClick = viewModel::logoutInstagram
                                         )
                                     }
                                 }
@@ -329,6 +336,13 @@ fun VideoDownloadAppUi(
                                     Text(strings.closeLabel, color = colors.textSecondary)
                                 }
                             }
+                        )
+                    }
+                    // Official Instagram WebView Login Dialog
+                    if (showInstagramLoginDialog) {
+                        InstagramLoginDialog(
+                            onLoginSuccess = viewModel::onInstagramLoginSuccess,
+                            onDismiss = viewModel::closeInstagramLoginDialog
                         )
                     }
                 }

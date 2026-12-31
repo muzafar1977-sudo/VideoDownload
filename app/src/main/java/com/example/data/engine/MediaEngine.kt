@@ -29,7 +29,8 @@ import java.util.concurrent.TimeUnit
 
 class LocalizedEngineException(
     val userMessage: String,
-    val rawDebugError: String
+    val rawDebugError: String,
+    val needsInstagramLogin: Boolean = false
 ) : Exception(userMessage)
 
 sealed class EngineUpdateResult {
@@ -49,6 +50,8 @@ class MediaEngine(private val context: Context) {
 
     companion object {
         private const val TAG = "MediaEngine"
+        const val MOBILE_BROWSER_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
     }
 
     private val initMutex = Mutex()
@@ -150,6 +153,13 @@ class MediaEngine(private val context: Context) {
         platform: SupportedPlatform
     ): String = withContext(Dispatchers.IO) {
         val cleaned = PlatformUrlParser.cleanAndNormalize(inputUrl)
+
+        if (platform == SupportedPlatform.SNAPCHAT &&
+            PlatformUrlParser.needsSnapchatRedirectResolution(cleaned)
+        ) {
+            return@withContext resolveSnapchatShortLink(cleaned)
+        }
+
         if (platform != SupportedPlatform.FACEBOOK ||
             !PlatformUrlParser.needsFacebookRedirectResolution(cleaned)
         ) {
@@ -218,6 +228,48 @@ class MediaEngine(private val context: Context) {
     }
 
     /**
+     * Resolves Snapchat short links (e.g. https://snapchat.com/t/xxxx) manually with a mobile
+     * browser User-Agent so yt-dlp receives the final /@user/spotlight/... or /p/... URL.
+     */
+    private fun resolveSnapchatShortLink(url: String): String {
+        return try {
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", MOBILE_BROWSER_USER_AGENT)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .get()
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                val redirected = PlatformUrlParser.cleanAndNormalize(response.request.url.toString())
+                Log.i(TAG, "Resolved Snapchat URL: $url -> $redirected (HTTP ${response.code})")
+                if (!redirected.contains("snapchat.com/t/", ignoreCase = true) &&
+                    !redirected.contains("t.snapchat.com/", ignoreCase = true)
+                ) {
+                    return redirected
+                }
+                val html = response.body?.string()?.take(262_144).orEmpty()
+                val canonical = Regex(
+                    """rel=["']canonical["'][^>]*href=["']([^"']+)["']""",
+                    RegexOption.IGNORE_CASE
+                ).find(html)?.groupValues?.getOrNull(1)
+                    ?: Regex(
+                        """property=["']og:url["'][^>]*content=["']([^"']+)["']""",
+                        RegexOption.IGNORE_CASE
+                    ).find(html)?.groupValues?.getOrNull(1)
+                if (!canonical.isNullOrBlank() && canonical.contains("snapchat.com", ignoreCase = true)) {
+                    return PlatformUrlParser.cleanAndNormalize(canonical.replace("&amp;", "&"))
+                }
+                redirected
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "Snapchat short-link resolution failed: ${t.message}", t)
+            url
+        }
+    }
+
+    /**
      * Checks official yt-dlp GitHub Releases API and updates yt-dlp silently
      * via youtubedl-android UpdateChannel.STABLE (no new APK required).
      * Never crashes; preserves existing engine on any failure.
@@ -258,7 +310,7 @@ class MediaEngine(private val context: Context) {
             val req = Request.Builder()
                 .url("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest")
                 .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "VideoDownload-Android/1.4")
+                .header("User-Agent", "VideoDownload-Android/1.5")
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return null
@@ -288,6 +340,10 @@ class MediaEngine(private val context: Context) {
                 )
             }
 
+            val igCookieFile = if (platform == SupportedPlatform.INSTAGRAM) {
+                InstagramCookieManager.getExistingCookieFile(context)
+            } else null
+
             val request = YoutubeDLRequest(url).apply {
                 addOption("--dump-json")
                 addOption("--no-playlist")
@@ -295,6 +351,12 @@ class MediaEngine(private val context: Context) {
                 addOption("--socket-timeout", "15")
                 if (platform == SupportedPlatform.TIKTOK) {
                     addOption("--extractor-args", "tiktok:api_hostname=api16-normal-c-useast1a.tiktokv.com")
+                }
+                if (platform == SupportedPlatform.INSTAGRAM && igCookieFile != null) {
+                    addOption("--cookies", igCookieFile.absolutePath)
+                }
+                if (platform == SupportedPlatform.SNAPCHAT) {
+                    addOption("--user-agent", MOBILE_BROWSER_USER_AGENT)
                 }
             }
 
@@ -329,12 +391,243 @@ class MediaEngine(private val context: Context) {
             Result.success(mediaInfo)
         } catch (t: Throwable) {
             val raw = t.message?.trim().orEmpty().ifBlank { t.javaClass.simpleName }
+
+            // Instagram empty media / cookies prompt when not logged in
+            if (platform == SupportedPlatform.INSTAGRAM &&
+                InstagramCookieManager.getExistingCookieFile(context) == null &&
+                isInstagramCookiesError(raw)
+            ) {
+                return@withContext Result.failure(
+                    LocalizedEngineException(
+                        userMessage = strings.errInstagramNeedsLogin,
+                        rawDebugError = raw.take(400),
+                        needsInstagramLogin = true
+                    )
+                )
+            }
+
+            // Snapchat fallback: fetch resolved page HTML with mobile UA and extract direct .mp4 URL
+            if (platform == SupportedPlatform.SNAPCHAT) {
+                val fallback = extractSnapchatFallback(url, strings)
+                val fallbackInfo = fallback.getOrNull()
+                if (fallbackInfo != null) {
+                    infoCache[url] = fallbackInfo
+                    return@withContext Result.success(fallbackInfo)
+                }
+                val fbErr = fallback.exceptionOrNull()?.message.orEmpty().ifBlank { "no direct mp4 found" }
+                return@withContext Result.failure(
+                    LocalizedEngineException(
+                        userMessage = mapErrorToLocalized(raw, strings),
+                        rawDebugError = "yt-dlp: ${raw.take(260)} | fallback: ${fbErr.take(220)}"
+                    )
+                )
+            }
+
             Result.failure(
                 LocalizedEngineException(
                     userMessage = mapErrorToLocalized(raw, strings),
-                    rawDebugError = raw.take(280)
+                    rawDebugError = raw.take(400)
                 )
             )
+        }
+    }
+
+    private fun isInstagramCookiesError(raw: String): Boolean {
+        val lower = raw.lowercase()
+        return lower.contains("empty media response") ||
+            lower.contains("use --cookies") ||
+            lower.contains("--cookies-from-browser") ||
+            lower.contains("login required") ||
+            lower.contains("rate-limit") ||
+            lower.contains("checkpoint") ||
+            lower.contains("you need to log in") ||
+            lower.contains("please log in") ||
+            lower.contains("requested content is not available")
+    }
+
+    /**
+     * Parses a Snapchat web page HTML for direct .mp4 URLs (mediaUrls / snapMediaUrl / og:video / sc-cdn).
+     */
+    suspend fun extractSnapchatFallback(
+        resolvedUrl: String,
+        strings: AppStrings
+    ): Result<MediaInfo> = withContext(Dispatchers.IO) {
+        try {
+            val req = Request.Builder()
+                .url(resolvedUrl)
+                .header("User-Agent", MOBILE_BROWSER_USER_AGENT)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .get()
+                .build()
+
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(
+                        IllegalStateException("Snapchat page returned HTTP ${resp.code}")
+                    )
+                }
+                val finalUrl = PlatformUrlParser.cleanAndNormalize(resp.request.url.toString())
+                val html = resp.body?.string().orEmpty()
+                if (html.isBlank()) {
+                    return@withContext Result.failure(IllegalStateException("Snapchat page HTML is empty"))
+                }
+
+                val mp4Url = extractSnapchatMp4Url(html)
+                    ?: return@withContext Result.failure(
+                        IllegalStateException("No direct .mp4 mediaUrl found in Snapchat HTML")
+                    )
+
+                val rawTitle = extractMetaContent(html, "og:title")
+                    ?: Regex("""<title[^>]*>([^<]+)</title>""", RegexOption.IGNORE_CASE)
+                        .find(html)?.groupValues?.getOrNull(1)?.trim()
+                    ?: strings.platformName(SupportedPlatform.SNAPCHAT)
+                val cleanTitle = Formatters.cleanVideoTitle(rawTitle, strings.platformName(SupportedPlatform.SNAPCHAT))
+                val thumbnail = extractMetaContent(html, "og:image")?.let(::unescapeHtmlJsonUrl)
+                val durationMs = Regex(""""durationMs"\s*:\s*(\d+)""").find(html)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                val durationSec = if (durationMs != null && durationMs > 0L) durationMs / 1000L else 0L
+
+                val estSize = estimateVideoBytes(durationSec, 720)
+                val mediaInfo = MediaInfo(
+                    url = finalUrl,
+                    platform = SupportedPlatform.SNAPCHAT,
+                    title = cleanTitle,
+                    uploader = "",
+                    durationSeconds = durationSec,
+                    viewCount = 0L,
+                    uploadDate = "",
+                    thumbnailUrl = thumbnail,
+                    qualities = listOf(
+                        VideoQualityOption(
+                            height = 720,
+                            label = "720p",
+                            subLabel = "HD",
+                            formatId = "direct_mp4",
+                            estimatedSizeBytes = estSize,
+                            isHd = true
+                        )
+                    ),
+                    isAudioAvailable = true,
+                    estimatedAudioBytesBase = Formatters.estimateAudioSizeBytes(durationSec, 128),
+                    directMediaUrl = mp4Url
+                )
+                Log.i(TAG, "Snapchat HTML fallback extracted mp4 URL successfully")
+                Result.success(mediaInfo)
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "Snapchat HTML fallback failed: ${t.message}", t)
+            Result.failure(t)
+        }
+    }
+
+    private fun extractSnapchatMp4Url(html: String): String? {
+        val patterns = listOf(
+            Regex(""""snapMediaUrl"\s*:\s*"([^"]+)""""),
+            Regex(""""mediaUrls"\s*:\s*\[[^\]]*?"(https?:[^"]+?\.mp4[^"]*)""""),
+            Regex(""""mediaUrls"\s*:\s*\[\s*"(https?:[^"]+)""""),
+            Regex(""""contentUrl"\s*:\s*"(https?:[^"]+?\.mp4[^"]*)""""),
+            Regex(""""videoUrl"\s*:\s*"(https?:[^"]+?\.mp4[^"]*)""""),
+            Regex("""property=["']og:video(?::secure_url|:url)?["'][^>]*content=["'](https?:[^"']+)["']""", RegexOption.IGNORE_CASE),
+            Regex("""content=["'](https?:[^"']+)["'][^>]*property=["']og:video(?::secure_url|:url)?["']""", RegexOption.IGNORE_CASE),
+            Regex("""(https?://[^\s"'<>\\]*sc-cdn\.net[^\s"'<>\\]*\.mp4[^\s"'<>\\]*)""", RegexOption.IGNORE_CASE),
+            Regex("""(https?://[^\s"'<>\\]+\.mp4(?:\?[^\s"'<>\\]*)?)""", RegexOption.IGNORE_CASE)
+        )
+        for (regex in patterns) {
+            for (match in regex.findAll(html)) {
+                val candidate = unescapeHtmlJsonUrl(match.groupValues[1])
+                if (candidate.startsWith("https://", ignoreCase = true) ||
+                    candidate.startsWith("http://", ignoreCase = true)
+                ) {
+                    return candidate
+                }
+            }
+        }
+        return null
+    }
+
+    private fun extractMetaContent(html: String, propertyName: String): String? {
+        val escaped = Regex.escape(propertyName)
+        return Regex(
+            """property=["']$escaped["'][^>]*content=["']([^"']+)["']""",
+            RegexOption.IGNORE_CASE
+        ).find(html)?.groupValues?.getOrNull(1)
+            ?: Regex(
+                """content=["']([^"']+)["'][^>]*property=["']$escaped["']""",
+                RegexOption.IGNORE_CASE
+            ).find(html)?.groupValues?.getOrNull(1)
+    }
+
+    private fun unescapeHtmlJsonUrl(raw: String): String {
+        return raw
+            .replace("\\u002F", "/", ignoreCase = true)
+            .replace("\\u0026", "&", ignoreCase = true)
+            .replace("\\u003D", "=", ignoreCase = true)
+            .replace("\\/", "/")
+            .replace("&amp;", "&")
+            .trim()
+    }
+
+    /**
+     * Downloads a direct media URL (used by the Snapchat HTML .mp4 fallback) via OkHttp.
+     */
+    suspend fun downloadDirectMedia(
+        mediaUrl: String,
+        outputFile: File,
+        onProgress: (percent: Int, downloadedBytes: Long, totalBytes: Long, speedBytesPerSec: Long, etaSeconds: Long) -> Unit
+    ): Result<File> = withContext(Dispatchers.IO) {
+        try {
+            val downloadClient = httpClient.newBuilder()
+                .readTimeout(60, TimeUnit.SECONDS)
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .build()
+            val req = Request.Builder()
+                .url(mediaUrl)
+                .header("User-Agent", MOBILE_BROWSER_USER_AGENT)
+                .header("Accept", "*/*")
+                .build()
+
+            downloadClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(
+                        IllegalStateException("Direct media HTTP ${resp.code}")
+                    )
+                }
+                val body = resp.body ?: return@withContext Result.failure(
+                    IllegalStateException("Empty media response body")
+                )
+                val total = body.contentLength().coerceAtLeast(-1L)
+                val startTime = System.currentTimeMillis()
+                var downloaded = 0L
+                val buffer = ByteArray(16 * 1024)
+                var lastReport = 0L
+
+                body.byteStream().use { input ->
+                    outputFile.outputStream().use { output ->
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            downloaded += read
+
+                            val now = System.currentTimeMillis()
+                            if (now - lastReport >= 250L) {
+                                lastReport = now
+                                val elapsedSec = ((now - startTime) / 1000.0).coerceAtLeast(0.25)
+                                val speed = (downloaded / elapsedSec).toLong()
+                                val pct = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else 50
+                                val eta = if (total > 0L && speed > 0L) ((total - downloaded).coerceAtLeast(0L) / speed) else 0L
+                                onProgress(pct, downloaded, if (total > 0L) total else downloaded, speed, eta)
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+                onProgress(100, downloaded, downloaded, 0L, 0L)
+                Result.success(outputFile)
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "Direct media download failed: ${t.message}", t)
+            Result.failure(t)
         }
     }
 
@@ -432,6 +725,16 @@ class MediaEngine(private val context: Context) {
 
             if (platform == SupportedPlatform.TIKTOK) {
                 addOption("--format-sort", "vcodec:h264")
+            }
+
+            if (platform == SupportedPlatform.INSTAGRAM) {
+                InstagramCookieManager.getExistingCookieFile(context)?.let { cookieFile ->
+                    addOption("--cookies", cookieFile.absolutePath)
+                }
+            }
+
+            if (platform == SupportedPlatform.SNAPCHAT) {
+                addOption("--user-agent", MOBILE_BROWSER_USER_AGENT)
             }
 
             if (isAudio) {

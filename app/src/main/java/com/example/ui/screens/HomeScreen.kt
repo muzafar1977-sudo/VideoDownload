@@ -94,6 +94,7 @@ fun HomeScreen(
     onDismissPlatformsDialog: () -> Unit,
     onNotificationClick: () -> Unit,
     isEngineInitializing: Boolean = false,
+    onInstagramLoginClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -514,21 +515,47 @@ fun HomeScreen(
                             )
                         }
                         Spacer(Modifier.height(8.dp))
-                        Box(
-                            modifier = Modifier
-                                .height(48.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(colors.primaryGradient)
-                                .clickable(onClick = onDownloadClick)
-                                .padding(horizontal = 20.dp)
-                                .testTag("home_retry_button"),
-                            contentAlignment = Alignment.Center
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = strings.retryButton,
-                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
-                                color = Color.White
-                            )
+                            if (state.showInstagramLoginButton) {
+                                Box(
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(colors.cardBgElevated)
+                                        .border(1.2.dp, Color(0xFFE1306C), RoundedCornerShape(14.dp))
+                                        .clickable(onClick = onInstagramLoginClick)
+                                        .padding(horizontal = 14.dp)
+                                        .testTag("home_ig_login_button"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = strings.igLoginButton,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(colors.primaryGradient)
+                                    .clickable(onClick = onDownloadClick)
+                                    .padding(horizontal = 20.dp)
+                                    .testTag("home_retry_button"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = strings.retryButton,
+                                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
+                                    color = Color.White
+                                )
+                            }
                         }
                     }
                 }

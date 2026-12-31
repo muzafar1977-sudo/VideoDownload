@@ -166,4 +166,11 @@ object PlatformUrlParser {
             lower.contains("m.facebook.com/") ||
             lower.contains("fb.me/")
     }
+
+    fun needsSnapchatRedirectResolution(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("snapchat.com/t/") ||
+            lower.contains("t.snapchat.com/") ||
+            (lower.contains("snapchat.com") && !lower.contains("/spotlight/") && !lower.contains("/p/"))
+    }
 }

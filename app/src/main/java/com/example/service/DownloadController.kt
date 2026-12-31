@@ -13,6 +13,7 @@ import com.example.data.model.AudioFormat
 import com.example.data.model.AudioQuality
 import com.example.data.model.DownloadStatus
 import com.example.data.model.MediaInfo
+import com.example.data.model.SupportedPlatform
 import com.yausername.youtubedl_android.YoutubeDL
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -95,60 +96,119 @@ class DownloadController(
 
         val job = scope.launch {
             try {
-                if (!mediaEngine.ensureInitialized()) {
-                    val detail = mediaEngine.lastInitError ?: "unknown error"
-                    Log.e("DownloadController", "yt-dlp init failed before download: $detail")
-                    val fullMsg = "${strings.errEngineBusy}\nyt-dlp init failed: $detail"
-                    updateTask(taskId) {
-                        it.copy(status = DownloadStatus.FAILED, errorMessage = fullMsg)
+                val directUrl = config.info.directMediaUrl
+                if (!directUrl.isNullOrBlank()) {
+                    val directTarget = File(tempDir, "snap_$taskId.mp4")
+                    var lastNotifTime = 0L
+                    val dlRes = mediaEngine.downloadDirectMedia(directUrl, directTarget) { pct, dl, tot, speed, eta ->
+                        updateTask(taskId) {
+                            it.copy(
+                                progressPercent = pct,
+                                downloadedBytes = dl,
+                                totalBytes = tot,
+                                speedBytesPerSec = speed,
+                                etaSeconds = eta,
+                                status = DownloadStatus.DOWNLOADING
+                            )
+                        }
+                        val now = System.currentTimeMillis()
+                        if (now - lastNotifTime > 900L || pct == 100) {
+                            lastNotifTime = now
+                            val activeCount = _activeDownloads.value.count {
+                                it.status == DownloadStatus.DOWNLOADING
+                            }.coerceAtLeast(1)
+                            DownloadForegroundService.notifyProgress(
+                                context = context,
+                                title = config.customBaseName.ifBlank { config.info.title },
+                                progress = pct,
+                                activeCount = activeCount
+                            )
+                        }
                     }
-                    _events.tryEmit(fullMsg)
-                    return@launch
-                }
-
-                val request = mediaEngine.buildDownloadRequest(
-                    taskId = taskId,
-                    url = config.info.url,
-                    platform = config.info.platform,
-                    outputDir = tempDir,
-                    isAudio = config.isAudio,
-                    videoHeight = config.videoHeight,
-                    audioFormat = config.audioFormat,
-                    audioQuality = config.audioQuality,
-                    desiredFileBase = config.customBaseName.ifBlank { config.info.title }
-                )
-
-                var lastNotifTime = 0L
-                YoutubeDL.getInstance().execute(request, taskId) { progress, etaInSeconds, line ->
-                    val pct = progress.toInt().coerceIn(0, 100)
-                    val totalEst = config.estimatedTotalBytes.coerceAtLeast(1L)
-                    val downloadedEst = (totalEst * pct) / 100L
-                    val elapsedSec = ((System.currentTimeMillis() - startTime) / 1000.0).coerceAtLeast(0.5)
-                    val speedEst = parseSpeedBytes(line) ?: (downloadedEst / elapsedSec).toLong()
-
-                    updateTask(taskId) {
-                        it.copy(
-                            progressPercent = pct,
-                            downloadedBytes = downloadedEst,
-                            totalBytes = totalEst,
-                            speedBytesPerSec = speedEst.coerceAtLeast(0L),
-                            etaSeconds = etaInSeconds.coerceAtLeast(0L),
-                            status = DownloadStatus.DOWNLOADING
-                        )
+                    dlRes.getOrThrow()
+                } else {
+                    if (!mediaEngine.ensureInitialized()) {
+                        val detail = mediaEngine.lastInitError ?: "unknown error"
+                        Log.e("DownloadController", "yt-dlp init failed before download: $detail")
+                        val fullMsg = "${strings.errEngineBusy}\nyt-dlp init failed: $detail"
+                        updateTask(taskId) {
+                            it.copy(status = DownloadStatus.FAILED, errorMessage = fullMsg)
+                        }
+                        _events.tryEmit(fullMsg)
+                        return@launch
                     }
 
-                    val now = System.currentTimeMillis()
-                    if (now - lastNotifTime > 900L || pct == 100) {
-                        lastNotifTime = now
-                        val activeCount = _activeDownloads.value.count {
-                            it.status == DownloadStatus.DOWNLOADING
-                        }.coerceAtLeast(1)
-                        DownloadForegroundService.notifyProgress(
-                            context = context,
-                            title = config.customBaseName.ifBlank { config.info.title },
-                            progress = pct,
-                            activeCount = activeCount
-                        )
+                    val request = mediaEngine.buildDownloadRequest(
+                        taskId = taskId,
+                        url = config.info.url,
+                        platform = config.info.platform,
+                        outputDir = tempDir,
+                        isAudio = config.isAudio,
+                        videoHeight = config.videoHeight,
+                        audioFormat = config.audioFormat,
+                        audioQuality = config.audioQuality,
+                        desiredFileBase = config.customBaseName.ifBlank { config.info.title }
+                    )
+
+                    var lastNotifTime = 0L
+                    try {
+                        YoutubeDL.getInstance().execute(request, taskId) { progress, etaInSeconds, line ->
+                            val pct = progress.toInt().coerceIn(0, 100)
+                            val totalEst = config.estimatedTotalBytes.coerceAtLeast(1L)
+                            val downloadedEst = (totalEst * pct) / 100L
+                            val elapsedSec = ((System.currentTimeMillis() - startTime) / 1000.0).coerceAtLeast(0.5)
+                            val speedEst = parseSpeedBytes(line) ?: (downloadedEst / elapsedSec).toLong()
+
+                            updateTask(taskId) {
+                                it.copy(
+                                    progressPercent = pct,
+                                    downloadedBytes = downloadedEst,
+                                    totalBytes = totalEst,
+                                    speedBytesPerSec = speedEst.coerceAtLeast(0L),
+                                    etaSeconds = etaInSeconds.coerceAtLeast(0L),
+                                    status = DownloadStatus.DOWNLOADING
+                                )
+                            }
+
+                            val now = System.currentTimeMillis()
+                            if (now - lastNotifTime > 900L || pct == 100) {
+                                lastNotifTime = now
+                                val activeCount = _activeDownloads.value.count {
+                                    it.status == DownloadStatus.DOWNLOADING
+                                }.coerceAtLeast(1)
+                                DownloadForegroundService.notifyProgress(
+                                    context = context,
+                                    title = config.customBaseName.ifBlank { config.info.title },
+                                    progress = pct,
+                                    activeCount = activeCount
+                                )
+                            }
+                        }
+                    } catch (ytErr: Throwable) {
+                        if (config.info.platform == SupportedPlatform.SNAPCHAT && !config.isAudio) {
+                            val fb = mediaEngine.extractSnapchatFallback(config.info.url, strings)
+                            val fbUrl = fb.getOrNull()?.directMediaUrl
+                            if (!fbUrl.isNullOrBlank()) {
+                                val directTarget = File(tempDir, "snap_$taskId.mp4")
+                                mediaEngine.downloadDirectMedia(fbUrl, directTarget) { pct, dl, tot, speed, eta ->
+                                    updateTask(taskId) {
+                                        it.copy(
+                                            progressPercent = pct,
+                                            downloadedBytes = dl,
+                                            totalBytes = tot,
+                                            speedBytesPerSec = speed,
+                                            etaSeconds = eta,
+                                            status = DownloadStatus.DOWNLOADING
+                                        )
+                                    }
+                                }.getOrThrow()
+                            } else {
+                                val fbErr = fb.exceptionOrNull()?.message.orEmpty()
+                                throw IllegalStateException("${ytErr.message} | fallback: $fbErr", ytErr)
+                            }
+                        } else {
+                            throw ytErr
+                        }
                     }
                 }
 

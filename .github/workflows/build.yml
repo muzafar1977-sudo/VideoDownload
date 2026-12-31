@@ -45,7 +45,7 @@ jobs:
 
           RELEASE_KS="${KEYSTORE_PATH:-${PWD}/my-upload-key.jks}"
           APK_DIR="app/build/outputs/apk/release"
-          FINAL_APK="VideoDownload-v1.4.apk"
+          FINAL_APK="VideoDownload-v1.5.apk"
 
           if [ -f "$RELEASE_KS" ] && [ -n "${STORE_PASSWORD:-}" ] && [ -n "${KEY_PASSWORD:-}" ]; then
             echo "Release keystore found — building with existing release signing config."
@@ -138,14 +138,14 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: VideoDownload-APK
-          path: VideoDownload-v1.4.apk
+          path: VideoDownload-v1.5.apk
           if-no-files-found: error
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.4
-          name: VideoDownload v1.4
-          files: VideoDownload-v1.4.apk
+          tag_name: v1.5
+          name: VideoDownload v1.5
+          files: VideoDownload-v1.5.apk
           generate_release_notes: true
           fail_on_unmatched_files: true

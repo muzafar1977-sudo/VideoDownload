@@ -11,6 +11,7 @@ import com.example.data.engine.AppUpdateChecker
 import com.example.data.engine.EngineInitState
 import com.example.data.engine.EngineUpdateResult
 import com.example.data.engine.Formatters
+import com.example.data.engine.InstagramCookieManager
 import com.example.data.engine.MediaStoreSaver
 import com.example.data.engine.NetworkCheckResult
 import com.example.data.engine.NetworkChecker
@@ -58,6 +59,7 @@ data class HomeUiState(
     val elapsedSeconds: Int = 0,
     val analysisErrorMessage: String? = null,
     val analysisDebugError: String? = null,
+    val showInstagramLoginButton: Boolean = false,
     val selectedPlatformHint: SupportedPlatform? = null,
     val showPlatformsInfoDialog: Boolean = false
 )
@@ -132,6 +134,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _previewStreamInfo = MutableStateFlow<MediaInfo?>(null)
     val previewStreamInfo: StateFlow<MediaInfo?> = _previewStreamInfo.asStateFlow()
+
+    private val _isInstagramLoggedIn = MutableStateFlow(InstagramCookieManager.hasValidSession(app))
+    val isInstagramLoggedIn: StateFlow<Boolean> = _isInstagramLoggedIn.asStateFlow()
+
+    private val _showInstagramLoginDialog = MutableStateFlow(false)
+    val showInstagramLoginDialog: StateFlow<Boolean> = _showInstagramLoginDialog.asStateFlow()
 
     private val _snackbarMessage = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val snackbarMessage: SharedFlow<String> = _snackbarMessage.asSharedFlow()
@@ -426,10 +434,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.onFailure { err ->
                 val debugMsg = if (err is LocalizedEngineException) err.rawDebugError else err.message.orEmpty()
                 val userMsg = if (err is LocalizedEngineException) err.userMessage else (err.message ?: s.errDownloadFailed)
+                val needsIgLogin = err is LocalizedEngineException && err.needsInstagramLogin
                 _homeState.update {
                     it.copy(
                         analysisErrorMessage = userMsg,
-                        analysisDebugError = debugMsg
+                        analysisDebugError = debugMsg,
+                        showInstagramLoginButton = needsIgLogin
                     )
                 }
             }
@@ -448,7 +458,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 selectedQuality = settings.value.defaultAudioQuality
             )
         }
-        _homeState.update { it.copy(analysisErrorMessage = null, analysisDebugError = null) }
+        _homeState.update {
+            it.copy(
+                analysisErrorMessage = null,
+                analysisDebugError = null,
+                showInstagramLoginButton = false
+            )
+        }
         _currentDestination.value = if (openAudioInstead) {
             AppDestination.AUDIO
         } else {
@@ -760,5 +776,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissPreviewInfoDialog() {
         _previewStreamInfo.value = null
+    }
+
+    fun openInstagramLoginDialog() {
+        _showInstagramLoginDialog.value = true
+    }
+
+    fun closeInstagramLoginDialog() {
+        _showInstagramLoginDialog.value = false
+        _isInstagramLoggedIn.value = InstagramCookieManager.hasValidSession(app)
+    }
+
+    fun onInstagramLoginSuccess() {
+        _showInstagramLoginDialog.value = false
+        _isInstagramLoggedIn.value = true
+        _homeState.update { it.copy(showInstagramLoginButton = false) }
+        _snackbarMessage.tryEmit(strings().igLoginSuccessMsg)
+    }
+
+    fun logoutInstagram() {
+        InstagramCookieManager.clearCookies(app)
+        _isInstagramLoggedIn.value = false
+        _snackbarMessage.tryEmit(strings().igLoggedOutMsg)
     }
 }

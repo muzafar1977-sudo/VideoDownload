@@ -55,10 +55,12 @@ import com.example.data.model.AppLanguage
 import com.example.data.model.AppSettings
 import com.example.data.model.AudioQuality
 import com.example.data.model.NetworkPreference
+import com.example.data.model.SupportedPlatform
 import com.example.ui.components.AppLogoBadge
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassCircleIconButton
 import com.example.ui.components.GradientPrimaryButton
+import com.example.ui.components.PlatformCircleIcon
 import com.example.ui.theme.BrightSkyBlue
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.LocalAppColors
@@ -77,6 +79,9 @@ fun SettingsScreen(
     onLanguageChanged: (AppLanguage) -> Unit,
     onCheckEngineUpdate: () -> Unit,
     onCheckAppUpdate: () -> Unit,
+    isInstagramLoggedIn: Boolean = false,
+    onInstagramLoginClick: () -> Unit = {},
+    onInstagramLogoutClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -257,6 +262,65 @@ fun SettingsScreen(
                             onClick = { onLanguageChanged(lang) },
                             modifier = Modifier.weight(1f),
                             testTag = "setting_lang_${lang.code}"
+                        )
+                    }
+                }
+            }
+
+            // Instagram Login Section (official WebView cookies.txt)
+            GlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                cornerRadius = 14.dp
+            ) {
+                Column(modifier = Modifier.padding(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            PlatformCircleIcon(platform = SupportedPlatform.INSTAGRAM, size = 28.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (isInstagramLoggedIn) strings.igLoggedInStatus else strings.instagram,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
+                                ),
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    if (isInstagramLoggedIn) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(colors.dangerBg)
+                                .border(1.dp, colors.dangerColor.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                                .clickable(onClick = onInstagramLogoutClick)
+                                .testTag("settings_ig_logout_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = strings.igLogoutButton,
+                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                                color = colors.dangerColor
+                            )
+                        }
+                    } else {
+                        GradientPrimaryButton(
+                            text = strings.igLoginButton,
+                            onClick = onInstagramLoginClick,
+                            height = 48.dp,
+                            testTag = "settings_ig_login_button"
                         )
                     }
                 }
